@@ -118,3 +118,4 @@ git push origin main
 | 日期 | 执行者 | 改动范围 | 验证 | 提交 |
 | --- | --- | --- | --- | --- |
 | 2026-11-25 | DSH（接管） | 修复工作区权限；根目录接入 git（起点 `e88902d`）；新增 `docs/workspace-map.md`、`docs/agent-handoff.md`；扩充 `AGENTS.md` | `git status` 干净；服务冒烟 GET 200 / POST 401；`node --check` 两个 `.mjs`；`test-pptx-source.mjs` 与 `test-word-body-style.mjs` 均通过；推送后远端 SHA 与本地一致 | `827ffd6` |
+| 2026-11-28 | Codex | 双教材课程测试；新增二级教材绑定、同名段落冲突提示、两版 Word 分组导出、训练数据隔离和事实探针验收 | 421 片复查修订 16 片；教材回归 15 项，Word/Markdown 双击与服务模式通过；本机 v3 续训 8/3 留出平均 NLL 2.3329→2.2797，事实探针 0/2，默认仍用 v3 | `ae8fe45` |
