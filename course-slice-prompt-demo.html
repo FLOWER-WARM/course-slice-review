@@ -742,6 +742,7 @@
         </ul>
         <div class="actions" data-page-node-id="exportActions">
           <button class="primary-btn" onclick="exportAll()" data-page-node-id="exportAllWordBtn">导出全部为 Word</button>
+          <button class="primary-btn" onclick="exportGroupedWord()">分组 Word（3–4 个三级节点）</button>
           <button class="primary-btn" onclick="exportMarkdownAll()" data-page-node-id="exportAllMdBtn">导出全部为 Markdown</button>
         </div>
         <label class="opt" style="display:block;margin-top:12px" data-page-node-id="exportMetaOpt"><input type="checkbox" id="mdWithMeta" checked onchange="saveState()" data-page-node-id="mdWithMeta"> Markdown 中附带「格式 / 分类 / 知识点 / 来源」四行字段（不勾选则只有标题 + 正文，便于再次导入本工具）</label>
@@ -1771,22 +1772,74 @@
     });
   }
 
-  async function exportWordSlices(selected, nameSuffix) {
-    if (wordExportInProgress) return;
+  async function buildWordFile(selected) {
     const prepared = selected.map(slice => prepareWordContent(slice.content));
     const formulaCount = prepared.reduce((sum, item) => sum + item.count, 0);
+    const body = selected.map((slice, i) => sliceWordHtml(slice, prepared[i].html))
+      .join('<div class="slice-word-page-break"><p>分页</p></div>');
+    const blob = await convertBrowserWord(body);
+    const zip = await JSZip.loadAsync(blob);
+    const xml = await zip.file('word/document.xml').async('string');
+    const converted = (xml.match(/<m:oMath(?:\s|>)/g) || []).length;
+    return { blob: await formatNativeWord(zip, xml), converted, remaining: Math.max(0, formulaCount - converted) };
+  }
+
+  function groupWordSlices(selected) {
+    const nodes = new Set();
+    const keys = selected.map(slice => {
+      const path = (slice.kp || '').split('/');
+      if (!path[0]?.trim() || !path[1]?.trim()) throw new Error('分组导出要求每个切片有三级知识路径。');
+      const key = JSON.stringify(path.slice(0, 2));
+      nodes.add(key);
+      return key;
+    });
+    const units = [...nodes];
+    const count = Math.ceil(units.length / 4);
+    if (!count || units.length < count * 3) throw new Error('当前三级节点数量无法按每组 3–4 个分配。');
+    const groups = [];
+    for (let i = 0, offset = 0; i < count; i++) {
+      const size = Math.min(4, units.length - offset - (count - i - 1) * 3);
+      const included = new Set(units.slice(offset, offset + size));
+      groups.push(selected.filter((_, index) => included.has(keys[index])));
+      offset += size;
+    }
+    return groups;
+  }
+
+  async function exportGroupedWord() {
+    if (wordExportInProgress || !slices.length) return;
+    wordExportInProgress = true;
+    try {
+      const groups = groupWordSlices(slices.map(slice => ({ ...slice })));
+      const empty = slices.filter(slice => !hasSliceContent(slice)).length;
+      if (empty && !confirm('还有 ' + empty + ' 个切片「内容」为空，仍要分组导出吗？')) return;
+      const base = safeName(document.getElementById('fileNameInput').value.trim() || '切片');
+      const archive = new JSZip();
+      let remaining = 0;
+      for (const [index, group] of groups.entries()) {
+        setHint('正在导出 Word 第 ' + (index + 1) + ' / ' + groups.length + ' 组…');
+        const result = await buildWordFile(group);
+        archive.file(base + '-第' + (index + 1) + '组.docx', result.blob);
+        remaining += result.remaining;
+      }
+      download(await archive.generateAsync({ type: 'blob' }), base + '-Word分组.zip');
+      setHint('已导出 ' + groups.length + ' 份 Word。' +
+        (remaining ? ' 有 ' + remaining + ' 处公式未转换，请检查 LaTeX 写法。' : ''), remaining > 0);
+    } catch (error) {
+      setHint(error.message || '分组 Word 导出失败。', true);
+    } finally {
+      wordExportInProgress = false;
+    }
+  }
+
+  async function exportWordSlices(selected, nameSuffix) {
+    if (wordExportInProgress) return;
     wordExportInProgress = true;
     setHint('正在导出 Word…');
     try {
-      const body = selected.map((slice, i) => sliceWordHtml(slice, prepared[i].html))
-        .join('<div class="slice-word-page-break"><p>分页</p></div>');
-      const blob = await convertBrowserWord(body);
-      const zip = await JSZip.loadAsync(blob);
-      const xml = await zip.file('word/document.xml').async('string');
-      const converted = (xml.match(/<m:oMath(?:\s|>)/g) || []).length;
+      const { blob, converted, remaining } = await buildWordFile(selected);
       const base = safeName(document.getElementById('fileNameInput').value.trim() || '切片');
-      download(await formatNativeWord(zip, xml), base + (nameSuffix ? '-' + safeName(nameSuffix) : '') + '.docx');
-      const remaining = Math.max(0, formulaCount - converted);
+      download(blob, base + (nameSuffix ? '-' + safeName(nameSuffix) : '') + '.docx');
       setHint('已导出 Word，包含 ' + converted + ' 处可编辑公式。' +
         (remaining ? ' 有 ' + remaining + ' 处未能转换，已保留公式文本，请检查 LaTeX 写法。' : ''), remaining > 0);
     } catch (error) {

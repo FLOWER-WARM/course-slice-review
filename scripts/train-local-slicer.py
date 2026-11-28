@@ -35,8 +35,33 @@ print('GPU', torch.cuda.get_device_name(), 'torch', torch.__version__, flush=Tru
 tok = AutoTokenizer.from_pretrained(BASE, local_files_only=True)
 config = AutoConfig.from_pretrained(BASE, local_files_only=True)
 
-def read_data(name):
-    rows = [json.loads(s) for s in (ROOT / (name + '.jsonl')).read_text(encoding='utf-8').splitlines()]
+def read_rows(name):
+    rows = [json.loads(line) for line in (ROOT / (name + '.jsonl')).read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    if not rows:
+        raise ValueError(f'{name} has no samples')
+    return rows
+
+
+def validate_splits(train_rows, validation_rows):
+    def index(rows):
+        ids = set()
+        pages = set()
+        for row in rows:
+            identity = row['id']
+            if identity in ids:
+                raise ValueError(f'Duplicate example ID: {identity}')
+            ids.add(identity)
+            source = row.get('source_id') or tuple(row['path'][:2])
+            pages.update((source, page) for page in row.get('source_pages', []))
+        return ids, pages
+
+    train_ids, train_pages = index(train_rows)
+    validation_ids, validation_pages = index(validation_rows)
+    if train_ids & validation_ids or train_pages & validation_pages:
+        raise ValueError('Training and validation share example IDs or source pages')
+
+
+def encode_rows(rows):
     encoded = []
     for row in rows:
         messages = row['messages']
@@ -67,8 +92,11 @@ def read_data(name):
         encoded.append(dict(id=row['id'], ids=prefix+answer, start=len(prefix), prompt_messages=prompt_messages))
     return encoded
 
-train = read_data('train')
-valid = read_data('validation')
+train_rows = read_rows('train')
+validation_rows = read_rows('validation')
+validate_splits(train_rows, validation_rows)
+train = encode_rows(train_rows)
+valid = encode_rows(validation_rows)
 print('DATA', len(train), len(valid), 'max tokens', max(len(x['ids']) for x in train+valid), flush=True)
 # Loading the text-only class maps model.language_model.* weights to model.*;
 # the unused vision encoder remains outside training.

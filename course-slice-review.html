@@ -801,6 +801,7 @@
         </ul>
         <div class="actions" data-page-node-id="exportActions">
           <button class="primary-btn" onclick="exportAll()" data-page-node-id="exportAllWordBtn">导出全部为 Word</button>
+          <button class="primary-btn" onclick="exportGroupedWord()">分组 Word（3–4 个三级节点）</button>
           <button class="primary-btn" onclick="exportMarkdownAll()" data-page-node-id="exportAllMdBtn">导出全部为 Markdown</button>
         </div>
         <label class="opt" style="display:block;margin-top:12px" data-page-node-id="exportMetaOpt"><input type="checkbox" id="mdWithMeta" checked onchange="saveState()" data-page-node-id="mdWithMeta"> Markdown 中附带「格式 / 分类 / 知识点 / 来源」四行字段（不勾选则只有标题 + 正文，便于再次导入本工具）</label>
@@ -1844,22 +1845,74 @@
     return response.blob();
   }
 
-  async function exportWordSlices(selected, nameSuffix) {
-    if (wordExportInProgress) return;
+  async function buildWordFile(selected) {
     const prepared = selected.map(slice => prepareWordContent(slice.content));
     const formulaCount = prepared.reduce((sum, item) => sum + item.count, 0);
+    const body = selected.map((slice, i) => sliceWordHtml(slice, prepared[i].html))
+      .join('<div class="slice-word-page-break"><p>分页</p></div>');
+    const blob = serverMode ? await requestNativeWord(body) : await convertBrowserWord(body);
+    const zip = await JSZip.loadAsync(blob);
+    const xml = await zip.file('word/document.xml').async('string');
+    const converted = (xml.match(/<m:oMath(?:\s|>)/g) || []).length;
+    return { blob: await formatNativeWord(zip, xml), converted, remaining: Math.max(0, formulaCount - converted) };
+  }
+
+  function groupWordSlices(selected) {
+    const nodes = new Set();
+    const keys = selected.map(slice => {
+      const path = (slice.kp || '').split('/');
+      if (!path[0]?.trim() || !path[1]?.trim()) throw new Error('分组导出要求每个切片有三级知识路径。');
+      const key = JSON.stringify(path.slice(0, 2));
+      nodes.add(key);
+      return key;
+    });
+    const units = [...nodes];
+    const count = Math.ceil(units.length / 4);
+    if (!count || units.length < count * 3) throw new Error('当前三级节点数量无法按每组 3–4 个分配。');
+    const groups = [];
+    for (let i = 0, offset = 0; i < count; i++) {
+      const size = Math.min(4, units.length - offset - (count - i - 1) * 3);
+      const included = new Set(units.slice(offset, offset + size));
+      groups.push(selected.filter((_, index) => included.has(keys[index])));
+      offset += size;
+    }
+    return groups;
+  }
+
+  async function exportGroupedWord() {
+    if (wordExportInProgress || !slices.length) return;
+    wordExportInProgress = true;
+    try {
+      const groups = groupWordSlices(slices.map(slice => ({ ...slice })));
+      const empty = slices.filter(slice => !hasSliceContent(slice)).length;
+      if (empty && !confirm('还有 ' + empty + ' 个切片「内容」为空，仍要分组导出吗？')) return;
+      const base = safeName(document.getElementById('fileNameInput').value.trim() || '切片');
+      const archive = new JSZip();
+      let remaining = 0;
+      for (const [index, group] of groups.entries()) {
+        setHint('正在导出 Word 第 ' + (index + 1) + ' / ' + groups.length + ' 组…');
+        const result = await buildWordFile(group);
+        archive.file(base + '-第' + (index + 1) + '组.docx', result.blob);
+        remaining += result.remaining;
+      }
+      download(await archive.generateAsync({ type: 'blob' }), base + '-Word分组.zip');
+      setHint('已导出 ' + groups.length + ' 份 Word。' +
+        (remaining ? ' 有 ' + remaining + ' 处公式未转换，请检查 LaTeX 写法。' : ''), remaining > 0);
+    } catch (error) {
+      setHint(error.message || '分组 Word 导出失败。', true);
+    } finally {
+      wordExportInProgress = false;
+    }
+  }
+
+  async function exportWordSlices(selected, nameSuffix) {
+    if (wordExportInProgress) return;
     wordExportInProgress = true;
     setHint('正在导出 Word…');
     try {
-      const body = selected.map((slice, i) => sliceWordHtml(slice, prepared[i].html))
-        .join('<div class="slice-word-page-break"><p>分页</p></div>');
-      const blob = serverMode ? await requestNativeWord(body) : await convertBrowserWord(body);
-      const zip = await JSZip.loadAsync(blob);
-      const xml = await zip.file('word/document.xml').async('string');
-      const converted = (xml.match(/<m:oMath(?:\s|>)/g) || []).length;
+      const { blob, converted, remaining } = await buildWordFile(selected);
       const base = safeName(document.getElementById('fileNameInput').value.trim() || '切片');
-      download(await formatNativeWord(zip, xml), base + (nameSuffix ? '-' + safeName(nameSuffix) : '') + '.docx');
-      const remaining = Math.max(0, formulaCount - converted);
+      download(blob, base + (nameSuffix ? '-' + safeName(nameSuffix) : '') + '.docx');
       setHint('已导出 Word，包含 ' + converted + ' 处可编辑公式。' +
         (remaining ? ' 有 ' + remaining + ' 处未能转换，已保留公式文本，请检查 LaTeX 写法。' : ''), remaining > 0);
     } catch (error) {
@@ -3759,7 +3812,15 @@
         renderTextbooks();
         renderFigureReview();
       });
-      item.append(remove);
+      const binding = document.createElement('input');
+      binding.type = 'text';
+      binding.className = 'mini-input';
+      binding.placeholder = '二级知识点（可选）';
+      binding.setAttribute('aria-label', book.name + ' 对应的二级知识点');
+      binding.value = book.topic || '';
+      binding.disabled = remove.disabled;
+      binding.addEventListener('input', () => { book.topic = binding.value.trim(); });
+      item.append(binding, remove);
       apiSources.append(item);
     });
   }
@@ -4049,7 +4110,10 @@
       }
     }
     matches.sort((a, b) => b.score - a.score);
-    return matches.length === 1 || matches[0]?.score > matches[1]?.score ? matches[0] : null;
+    if (matches.length > 1 && matches[0].score === matches[1].score) {
+      throw new Error('找到多个同名教材段落，请核对上级章节或上传更具体的原文。');
+    }
+    return matches[0] || null;
   }
 
   function formatSliceMaterials(sections) {
@@ -4081,6 +4145,16 @@
   }
 
   function selectSliceMaterials(books, slice) {
+    // kp starts at the second-level node. Use exact names (apart from spacing
+    // and width) so distinct node names cannot collapse through fuzzy matching.
+    const topicKey = value => value.normalize('NFKC').replace(/\s+/gu, '');
+    if (books.some(book => book.topic)) {
+      const topic = (slice.kp || '').split('/')[0];
+      books = books.filter(book => book.topic && topicKey(book.topic) === topicKey(topic));
+      if (!books.length) throw new Error('二级知识点「' + topic + '」没有绑定教材，请在教材列表中填写对应节点。');
+    }
+    books = books.filter(book => book.text);
+    if (!books.length) throw new Error('当前教材没有可提取的正文，请为对应节点添加 OCR 文本。');
     const originalBooks = books;
     books = scopePptxBooks(books, slice);
     if (!books.length && originalBooks.length) throw new Error('缺少当前模块的课件，请检查节点完整路径与文件名。');
@@ -4258,8 +4332,8 @@
 
   function getApiConfig() {
     if (!textbooks.length) throw new Error('请先添加至少一本可读取的教材。');
-    const books = textbooks.filter(book => book.text);
-    if (!books.length) throw new Error('教材中没有可提取的正文，请添加 OCR 文本或可编辑文档。');
+    const books = textbooks.slice();
+    if (!books.some(book => book.text)) throw new Error('教材中没有可提取的正文，请添加 OCR 文本或可编辑文档。');
     const endpoint = new URL(document.getElementById('apiEndpoint').value.trim());
     const loopback = endpoint.hostname === 'localhost' || endpoint.hostname === '[::1]' ||
       /^127\.\d+\.\d+\.\d+$/.test(endpoint.hostname);
@@ -4390,7 +4464,8 @@
           const languageRule = language === 'en'
             ? '\n\nThe supplied textbook prose is English. Write the entire slice body in English, even if the required heading is Chinese. Copy the required heading exactly. If the material does not cover the topic, write “This section is not covered by the source.” as the body.'
             : language === 'zh' ? '\n\n本次选中的教材正文为中文。标题原样保留，【内容】用中文撰写。' : '';
-          const systemPrompt = prompt + figureRule + sourceRule + languageRule;
+          const evidenceRule = '\n\n当前完整知识路径：' + job.slice.kp + '\n事实核对：只从当前知识点对应段落取材。不要把相邻小节写入本切片。逐项核对数字、单位、范围、上下限方向、历史年份与适用对象。OCR 字符或表格关系无法确认时，省略该项；若整体材料不足，按模板报告未覆盖。';
+          const systemPrompt = prompt + figureRule + sourceRule + languageRule + evidenceRule;
           let output = await requestSlice(config, systemPrompt, source, controller.signal, tally);
           let block = validateApiSlice(output, job.title);
           if (language && apiBodyLanguageMismatch(block, language)) {

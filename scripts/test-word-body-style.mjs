@@ -49,7 +49,33 @@ try{
    if(pars.some(p=>['FirstParagraph','BodyText','Compact'].includes(p.style)))throw Error('Ordinary styles remain');
    if(!pars.some(p=>p.style==='Heading1')||!pars.some(p=>p.style==='Heading2')||!pars.some(p=>p.style==='SourceCode'))throw Error('Special styles damaged');
    if(!dom.getElementsByTagNameNS('*','oMath').length)throw Error('Editable math lost');
-   const bytes=new Uint8Array(await saved.blob.arrayBuffer());let b='';for(let i=0;i<bytes.length;i+=8192)b+=String.fromCharCode(...bytes.subarray(i,i+8192));
+   const single=saved.blob;
+   const original=slices;
+   try {
+     loadRows([['根节点','二级节点','三级节点','四级节点'],
+       ...Array.from({length:7},(_,i)=>['测试',i<4?'资料甲':'资料乙','节点'+i,'切片'+i])]);
+     skelRows.forEach(row=>{row.checked=!row.skip});
+     buildCards();
+     if(slices.length!==7)throw Error('Graph card count mismatch');
+     slices.forEach(slice=>{slice.content='<p>分组正文 $x^2$</p><table><tr><td>示例</td></tr></table>'});
+     exportMarkdownAll();
+     const markdown=await saved.blob.text();
+     if(!markdown.includes('分组正文 $x^2$')||!markdown.includes('示例'))throw Error('Markdown content lost');
+     await exportGroupedWord();
+     const archive=await JSZip.loadAsync(saved.blob);
+     const members=Object.values(archive.files).filter(file=>!file.dir);
+     if(members.length!==2)throw Error('Grouped DOCX count mismatch');
+     if(!${process.argv.includes('--formatter-only')}){
+       for(const [index,member] of members.entries()){
+         const doc=await JSZip.loadAsync(await member.async('uint8array'));
+         const xml=await doc.file('word/document.xml').async('string');
+         const grouped=new DOMParser().parseFromString(xml,'application/xml');
+         const headings=Array.from(grouped.getElementsByTagNameNS('*','p')).filter(p=>p.getElementsByTagNameNS('*','pStyle')[0]?.getAttribute('w:val')==='Heading1');
+         if(headings.length!==(index ? 3 : 4))throw Error('Grouped node count mismatch');
+       }
+     }
+   }finally{slices=original}
+   const bytes=new Uint8Array(await single.arrayBuffer());let b='';for(let i=0;i<bytes.length;i+=8192)b+=String.fromCharCode(...bytes.subarray(i,i+8192));
    return {base64:btoa(b),paragraphs:pars,math:true,serverMode:typeof serverMode!=='undefined' && serverMode,url:location.href};
  })()`);
  const dir=resolve('local-model/style-regression');await mkdir(dir,{recursive:true});const label=result.serverMode?'server':result.url.includes('prompt-demo')?'demo':'full';

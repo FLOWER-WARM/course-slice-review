@@ -61,7 +61,22 @@ try{
   const broken=new JSZip();broken.file('ppt/presentation.xml','<broken>');let invalid=false;
   try{await readPptxSource(new File([await broken.generateAsync({type:'arraybuffer'})],'bad.pptx'))}catch{invalid=true}assert(invalid,'Malformed XML rejected');
   let legacy=false;try{await readTextbook(new File(['test'],'old.ppt'))}catch(e){legacy=e.message.includes('PPTX')}assert(legacy,'Legacy PPT guidance');
-  return {checks:11,status:'passed',url:location.href};
+  const makeBook=(id,topic,text)=>({id,name:id+'.txt',topic,text,searchText:text,chunks:splitTextbook(text)});
+  const body='这一节提供完整的示例材料，用于检查生成器只从指定教材选材，不会把另外一本资料的同名章节合并进来。';
+  const alpha=makeBook('alpha','教材甲','第一章 基础\\n第一节 概述\\n甲书独有内容。'+body);
+  const beta=makeBook('beta','教材乙','第一章 基础\\n第一节 概述\\n乙书独有内容。'+body);
+  const target={title:'第一节 概述',kp:'教材乙/第一章 基础/第一节 概述'};
+  const chosen=selectSliceMaterials([alpha,beta],target).source;
+  assert(chosen.includes('乙书独有')&&!chosen.includes('甲书独有'),'Second-level textbook binding');
+  for(const [sources,node,pattern] of [
+    [[alpha,beta],{...target,kp:'未知教材/第一节 概述'},'没有绑定教材'],
+    [[{...alpha,text:''},{...beta,topic:''}],{...target,kp:'教材甲/第一节 概述'},'没有可提取'],
+    [[{...alpha,topic:''},{...beta,topic:''}],target,'多个同名']
+  ]){
+    let message='';try{selectSliceMaterials(sources,node)}catch(e){message=e.message}
+    assert(message.includes(pattern), 'Unexpected fallback for '+pattern+': '+message);
+  }
+  return {checks:15,status:'passed',url:location.href};
  })()`);
  console.log(JSON.stringify(result));
 }finally{ws?.close();edge.kill();}
